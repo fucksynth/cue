@@ -147,6 +147,7 @@ static mut HK: Hotkeys = Hotkeys {
 static mut PINS: Vec<String> = Vec::new();
 static mut MACROS: Vec<Macro> = Vec::new();
 
+mod layout;
 mod update;
 static UPDATES: AtomicBool = AtomicBool::new(true);
 fn opt() -> PathBuf {
@@ -380,11 +381,11 @@ fn tr<'a>(r: &'a str, e: &'a str) -> &'a str {
 // темы, toast, метры
 // ---------------------------------------------------------------------------
 
-const BG: u32 = 0x17100c;
+const BG: u32 = 0x181410;
 const FG: u32 = 0xfbf7f4;
 const GREY: u32 = 0xc0b2aa;
-const BAR: u32 = 0x392f29;
-const HOVER: u32 = 0x493f38;
+const BAR: u32 = 0x302923;
+const HOVER: u32 = 0x473c32;
 const WARN: u32 = 0x6bb8ff;
 // (ru, en, accent, accent_bg)
 const THEMES: [(&str, &str, u32, u32); 4] = [
@@ -531,10 +532,10 @@ fn notify_workers() {
     let _g = m.lock().unwrap();
     c.notify_all();
 }
-fn wait_open() {
+fn wait_until(active: fn() -> bool) {
     let (m, c) = &*WAKE;
     let mut g = m.lock().unwrap();
-    while !OPEN.load(Relaxed) {
+    while !active() {
         g = c.wait(g).unwrap();
     }
 }
@@ -542,7 +543,7 @@ fn sleep_wake(ms: u64) {
     let end = Instant::now() + Duration::from_millis(ms);
     let (m, c) = &*WAKE;
     let mut g = m.lock().unwrap();
-    while Instant::now() < end && OPEN.load(Relaxed) {
+    while Instant::now() < end && (layout::chat_active() || layout::mixer_active()) {
         let (ng, _) = c.wait_timeout(g, Duration::from_millis(25)).unwrap();
         g = ng;
     }
@@ -1197,7 +1198,7 @@ fn meter_session() {
     let Ok(mut ws) = connect(1 << 16) else {
         return;
     };
-    while OPEN.load(Relaxed) {
+    while layout::mixer_active() {
         match next_json(&mut ws) {
             Ok(msg) => {
                 let Some(list) = msg["d"]["eventData"]["inputs"].as_array() else {
@@ -1232,11 +1233,11 @@ fn meter_session() {
 }
 fn worker_meters() {
     loop {
-        wait_open();
-        while OPEN.load(Relaxed) {
+        wait_until(layout::mixer_active);
+        while layout::mixer_active() {
             meter_session();
             METERS.lock().unwrap().clear();
-            if OPEN.load(Relaxed) {
+            if layout::mixer_active() {
                 sleep_wake(600);
             }
         }
@@ -1531,7 +1532,7 @@ fn twitch_runner(channel: &str) {
                 .trim()
                 .trim_start_matches('#')
                 .to_ascii_lowercase();
-            if cur != chan || !OPEN.load(Relaxed) {
+            if cur != chan || !layout::chat_active() {
                 break;
             }
             let mut read: u32 = 0;
@@ -1562,7 +1563,7 @@ fn twitch_runner(channel: &str) {
                 if line.starts_with("PING") {
                     send(&format!("PONG{}\r\n", &line[4..]));
                 } else if line.contains(" PRIVMSG ") {
-                    if OPEN.load(Relaxed) {
+                    if layout::chat_active() {
                         if let Some(m) = parse_twitch_privmsg(&line) {
                             chat_push(m);
                         }
@@ -1602,8 +1603,8 @@ fn twitch_runner(channel: &str) {
 }
 fn worker_twitch() {
     loop {
-        wait_open();
-        while OPEN.load(Relaxed) {
+        wait_until(layout::chat_active);
+        while layout::chat_active() {
             let chan = CHAT_CFG
                 .lock()
                 .unwrap()
@@ -1616,7 +1617,7 @@ fn worker_twitch() {
                 continue;
             }
             twitch_runner(&chan);
-            if !OPEN.load(Relaxed) {
+            if !layout::chat_active() {
                 break;
             }
             sleep_wake(3000);
@@ -1629,10 +1630,10 @@ fn worker_youtube() {
     let mut chat_id = String::new();
     let mut page = String::new();
     loop {
-        wait_open();
+        wait_until(layout::chat_active);
         chat_id.clear();
         page.clear();
-        while OPEN.load(Relaxed) {
+        while layout::chat_active() {
             let (video, key) = {
                 let c = CHAT_CFG.lock().unwrap();
                 (c.yt_video.clone(), c.yt_key.clone())
@@ -1780,6 +1781,7 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
 unsafe fn apply_capture() {
+    layout::capture_mode(if HIDE_CAPTURE { 17 } else { 0 });
     let mode = if HIDE_CAPTURE { 17 } else { 0 };
     for h in [DIM, PANEL, SET] {
         if !h.is_null() {
@@ -2333,6 +2335,7 @@ unsafe fn layout_windows() {
         let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d);
         SetWindowRgn(hw, rgn, 0);
     }
+    layout::position_menu();
     let _ = InvalidateRect(PANEL, null(), 0);
     let _ = InvalidateRect(SET, null(), 0);
 }
@@ -2345,13 +2348,13 @@ unsafe fn rect(dc: HDC, x: i32, y: i32, w: i32, h: i32, col: u32, r: i32) {
     if w <= 0 || h <= 0 {
         return;
     }
-    let b = CreateSolidBrush(col);
+    let b = GetStockObject(DC_BRUSH);
+    SetDCBrushColor(dc, col);
     let a = SelectObject(dc, b);
     let pen = SelectObject(dc, GetStockObject(NULL_PEN));
     RoundRect(dc, x, y, x + w + 1, y + h + 1, r, r);
     SelectObject(dc, pen);
     SelectObject(dc, a);
-    DeleteObject(b);
 }
 struct BackBuffer {
     dc: HDC,
@@ -2369,7 +2372,7 @@ impl Drop for BackBuffer {
 }
 #[derive(Default)]
 struct UiResources {
-    buffers: [Option<BackBuffer>; 2],
+    buffers: [Option<BackBuffer>; 6],
     fonts: HashMap<(i32, bool), HFONT>,
     transitions: HashMap<(usize, i32, i32), (Instant, f32)>,
 }
@@ -2385,9 +2388,9 @@ impl Drop for UiResources {
 thread_local! {
     static UI_RES:std::cell::RefCell<UiResources>=Default::default();
 }
-unsafe fn buffer(dst: HDC, settings: bool) -> Option<HDC> {
+unsafe fn buffer(dst: HDC, slot_id: usize, width: i32, height: i32) -> Option<HDC> {
     UI_RES.with_borrow_mut(|res| {
-        let slot = &mut res.buffers[settings as usize];
+        let slot = &mut res.buffers[slot_id];
         if let Some(b) = slot {
             return Some(b.dc);
         }
@@ -2395,7 +2398,7 @@ unsafe fn buffer(dst: HDC, settings: bool) -> Option<HDC> {
         if dc.is_null() {
             return None;
         }
-        let bitmap = CreateCompatibleBitmap(dst, BW * 2, BH * 2);
+        let bitmap = CreateCompatibleBitmap(dst, width, height);
         if bitmap.is_null() {
             DeleteDC(dc);
             return None;
@@ -2595,9 +2598,35 @@ unsafe fn button(dc: HDC, x: i32, y: i32, w: i32, h: i32, label: &str, active: b
     } else {
         blend(BAR, HOVER, v)
     };
-    rect(dc, x, y, w, h, bg, h);
+    rect(dc, x, y, w, h, bg, 16);
     let col = if active { acc } else { FG };
-    text(dc, x, y + h / 2, w, label, col, 13, true);
+    let size = if w <= 32 { 15 } else { 13 };
+    let inset = if w > 72 { 6 } else { 0 };
+    text(
+        dc,
+        x + inset,
+        y + h / 2,
+        w - 2 * inset,
+        label,
+        col,
+        size,
+        true,
+    );
+}
+unsafe fn action_button(
+    dc: HDC,
+    x: i32,
+    y: i32,
+    w: i32,
+    glyph: &str,
+    label: &str,
+    selected: bool,
+    hover: bool,
+) {
+    button(dc, x, y, w, 34, "", selected, hover);
+    let color = if selected { accent() } else { FG };
+    text(dc, x + 8, y + 17, 22, glyph, color, 15, true);
+    text(dc, x + 32, y + 17, w - 38, label, color, 13, true);
 }
 fn hit(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
     (x0..=x1).contains(&x) && (y0..=y1).contains(&y)
@@ -2606,6 +2635,9 @@ fn hit_circle(x: i32, y: i32, cx: i32, cy: i32, r: i32) -> bool {
     (x - cx).pow(2) + (y - cy).pow(2) <= r * r
 }
 const COL: i32 = 176;
+fn profile_y(filters: usize) -> i32 {
+    336 + (filters.clamp(1, 5) as i32) * 36
+}
 fn seg(i: i32, n: i32) -> (i32, i32) {
     let slot = (348 - COL + 4) / n;
     let x = COL + i * slot;
@@ -2631,7 +2663,7 @@ fn aligned_options() {
     }
 }
 fn tab_x(i: i32) -> i32 {
-    16 + i * 68
+    16 + i * 85
 }
 fn tab_label(i: i32) -> &'static str {
     match i {
@@ -2639,7 +2671,6 @@ fn tab_label(i: i32) -> &'static str {
         1 => "OBS",
         2 => tr("эфир", "live"),
         3 => tr("клавиши", "keys"),
-        4 => tr("чат", "chat"),
         _ => "",
     }
 }
@@ -3108,7 +3139,7 @@ unsafe fn toggle() {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
-        SetTimer(PANEL, 2, 16, None);
+        SetTimer(PANEL, 2, 32, None);
         sync_prev_state();
     } else {
         STOP_HOLD = None;
@@ -3118,8 +3149,11 @@ unsafe fn toggle() {
         if PTM_HELD {
             ptm(false);
         }
-        CHAT.lock().unwrap().clear();
+        if !layout::chat_active() {
+            CHAT.lock().unwrap().clear();
+        }
     }
+    layout::sync();
     FROM = OPACITY;
     START = Some(Instant::now());
     SetTimer(PANEL, 1, 15, None);
@@ -3172,7 +3206,7 @@ unsafe fn draw_audio_row(
     let bg = if mute {
         blend(0x362354, 0x4b3c91, v)
     } else {
-        blend(accent_bg(), accent(), 0.18 * v)
+        blend(BAR, HOVER, v)
     };
     rect(dc, 16, cy - 18, 36, 36, bg, 36);
     text(
@@ -3181,7 +3215,7 @@ unsafe fn draw_audio_row(
         cy + 1,
         24,
         glyph,
-        if mute { 0xaba1ff } else { accent() },
+        if mute { 0xaba1ff } else { FG },
         17,
         true,
     );
@@ -3193,12 +3227,35 @@ unsafe fn draw_audio_row(
         SelectObject(dc, old);
         DeleteObject(pen);
     }
-    text(dc, 60, cy - 8, 164, name, FG, 13, false);
+    text(
+        dc,
+        60,
+        cy - 8,
+        164,
+        name,
+        if mute { GREY } else { FG },
+        13,
+        false,
+    );
+    if mute {
+        text(
+            dc,
+            232,
+            cy,
+            120,
+            tr("звук выкл", "muted"),
+            0xaba1ff,
+            12,
+            true,
+        );
+    }
     rect(dc, 60, cy + 10, 150, 4, BAR, 4);
     let k = (ease(dc, 60, cy, vol.clamp(0.0, 1.0)) * 150.).round() as i32;
     rect(dc, 60, cy + 10, k, 4, accent(), 4);
     rect(dc, 54 + k, cy + 6, 12, 12, FG, 12);
-    meter(dc, cy, name, mute);
+    if !mute {
+        meter(dc, cy, name, false);
+    }
 }
 unsafe fn draw_toast(dc: HDC, y: i32) {
     if let Some((msg, warn)) = toast_text() {
@@ -3214,7 +3271,7 @@ unsafe fn paint(h: HWND) {
     let _ = GetClientRect(h, &mut rc);
     let cw = (rc.right - rc.left).max(1);
     let ch = (rc.bottom - rc.top).max(1);
-    let Some(dc) = buffer(dst, h == SET) else {
+    let Some(dc) = buffer(dst, (h == SET) as usize, BW * 2, BH * 2) else {
         EndPaint(h, &ps);
         return;
     };
@@ -3239,76 +3296,111 @@ unsafe fn paint(h: HWND) {
     }
     macro_rules! toggle_draw {
         ($x:expr, $y:expr, $on:expr) => {{
-            rect(dc, $x, $y, 44, 24, if $on { accent_bg() } else { BAR }, 24);
+            rect(dc, $x, $y, 44, 24, if $on { acc } else { HOVER }, 24);
             rect(
                 dc,
                 if $on { $x + 24 } else { $x + 4 },
                 $y + 4,
                 16,
                 16,
-                if $on { acc } else { GREY },
+                if $on { BG } else { GREY },
                 16,
             );
         }};
     }
     if h == SET {
-        text(dc, 20, 28, 240, tr("настройки", "settings"), FG, 18, false);
-        icon(328, 28, "\u{e711}", FG);
-        for i in 0..5 {
+        icon(16, 27, "\u{e713}", acc);
+        text(dc, 48, 27, 220, tr("настройки", "settings"), FG, 18, false);
+        icon(328, 27, "\u{e711}", FG);
+        for (i, glyph) in ["\u{e790}", "\u{e9e9}", "\u{e704}", "\u{e765}"]
+            .iter()
+            .enumerate()
+        {
+            let i = i as i32;
             let x = tab_x(i);
             let selected = SET_PAGE == i;
-            text(
-                dc,
-                x,
-                70,
-                64,
-                tab_label(i),
-                if selected {
-                    acc
-                } else if hit(lx, ly, x, 56, x + 64, 90) {
-                    FG
-                } else {
-                    GREY
-                },
-                13,
-                true,
-            );
-            rect(dc, x, 89, if i == 4 { 64 } else { 68 }, 1, BAR, 0);
-            if selected {
-                rect(dc, x + 6, 87, 52, 3, acc, 3);
+            let hover = hit(lx, ly, x, 50, x + 81, 94);
+            if hover {
+                rect(dc, x, 49, 81, 44, BAR, 18);
             }
+            if selected {
+                rect(dc, x + 26, 94, 29, 3, acc, 3);
+            }
+            let color = if selected {
+                acc
+            } else if hover {
+                FG
+            } else {
+                GREY
+            };
+            text(dc, x, 63, 81, glyph, color, 16, true);
+            text(dc, x, 82, 81, tab_label(i), color, 12, true);
         }
         let f_opt = frame();
         let blank = Frame::default();
         let f = f_opt.as_ref().unwrap_or(&blank);
+        let group = |top, bottom| rect(dc, 8, top, 352, bottom - top, blend(BG, BAR, 0.48), 24);
+        match SET_PAGE {
+            0 => {
+                group(103, 310);
+                group(318, 436);
+                group(445, 590);
+            }
+            1 => {
+                group(104, 251);
+                let y = profile_y(f.filters.len());
+                group(260, y - 36);
+                group(y - 28, y + 72);
+            }
+            2 => {
+                group(104, 312);
+                group(319, 438);
+                group(446, if SCENE_RULES.is_empty() { 520 } else { 636 });
+            }
+            _ => group(106, 574),
+        }
         if SET_PAGE == 0 {
             let row = |cy, label: &str| t(20, cy, 152, label, FG);
             let choose = |cy: i32, labels: &[&str], active: i32| {
+                rect(dc, COL, cy - 15, 348 - COL, 30, BG, 17);
                 for (i, label) in labels.iter().enumerate() {
                     let (x, w) = seg(i as i32, labels.len() as i32);
-                    button(
+                    let selected = i as i32 == active;
+                    let hover = hit(lx, ly, x, cy - 15, x + w - 1, cy + 14);
+                    if selected || hover {
+                        rect(
+                            dc,
+                            x + 2,
+                            cy - 13,
+                            w - 4,
+                            26,
+                            if selected { blend(BAR, acc, 0.19) } else { BAR },
+                            14,
+                        );
+                    }
+                    text(
                         dc,
                         x,
-                        cy - 15,
+                        cy,
                         w,
-                        30,
                         label,
-                        i as i32 == active,
-                        hit(lx, ly, x, cy - 15, x + w - 1, cy + 14),
+                        if selected || hover { FG } else { GREY },
+                        12,
+                        true,
                     );
                 }
             };
-            row(120, tr("язык", "language"));
-            choose(120, &["RU", "EN"], EN as i32);
+            row(126, tr("язык", "language"));
+            choose(126, &["RU", "EN"], EN as i32);
             row(162, tr("цвет", "accent"));
             for (i, theme) in THEMES.iter().enumerate() {
                 let (x, w) = seg(i as i32, 4);
                 let cx = x + w / 2;
-                rect(dc, cx - 13, 149, 26, 26, theme.2, 26);
                 if i == THEME {
-                    rect(dc, cx - 6, 156, 12, 12, BG, 12);
-                    rect(dc, cx - 3, 159, 6, 6, FG, 6);
+                    rect(dc, cx - 13, 149, 26, 26, acc, 26);
+                    rect(dc, cx - 11, 151, 22, 22, BG, 22);
                 }
+                rect(dc, cx - 9, 153, 18, 18, theme.2, 18);
             }
             row(204, tr("экран", "display"));
             let count = DISPLAY_COUNT.load(Relaxed).clamp(1, 3) as usize;
@@ -3321,9 +3413,6 @@ unsafe fn paint(h: HWND) {
             choose(246, &[tr("слева", "left"), tr("справа", "right")], 1 - SIDE);
             row(288, tr("масштаб", "scale"));
             choose(288, &["100%", "115%", "130%"], (SCALE - 100) / 15);
-            for y in [315, 443, 585] {
-                rect(dc, 20, y, 328, 1, BAR, 0);
-            }
             row(338, tr("затемнение фона", "background dimming"));
             row(394, tr("время перехода", "fade duration"));
             for (cy, value) in [
@@ -3378,14 +3467,16 @@ unsafe fn paint(h: HWND) {
             toggle_draw!(304, 524, AUTOSTART);
             t(20, 568, 268, tr("автообновления", "automatic updates"), FG);
             toggle_draw!(304, 556, UPDATES.load(Relaxed));
-            t(
+            text(
+                dc,
                 20,
                 620,
-                128,
+                328,
                 concat!("cue.  ", env!("CARGO_PKG_VERSION")),
                 GREY,
+                12,
+                true,
             );
-            btn!(176, 604, 172, 32, tr("выйти из cue.", "quit cue."), false);
         } else if SET_PAGE == 1 {
             text(
                 dc,
@@ -3400,15 +3491,34 @@ unsafe fn paint(h: HWND) {
             for i in 0..3 {
                 let y = 152 + i as i32 * 38;
                 t(20, y, 24, &format!("{}", i + 1), GREY);
-                btn!(144, y - 15, 100, 30, tr("сохранить", "save"), false);
-                btn!(248, y - 15, 100, 30, tr("применить", "apply"), false);
+                btn!(
+                    144,
+                    y - 15,
+                    if PRESETS[i].inputs.is_empty() {
+                        204
+                    } else {
+                        100
+                    },
+                    30,
+                    tr("сохранить", "save"),
+                    false
+                );
+                if !PRESETS[i].inputs.is_empty() {
+                    btn!(248, y - 15, 100, 30, tr("применить", "apply"), false);
+                }
                 let sc = &PRESETS[i].scene;
                 text(
                     dc,
                     44,
                     y,
                     94,
-                    if sc.is_empty() { "—" } else { sc.as_str() },
+                    if PRESETS[i].inputs.is_empty() {
+                        tr("свободно", "empty")
+                    } else if sc.is_empty() {
+                        tr("звук", "audio")
+                    } else {
+                        sc.as_str()
+                    },
                     GREY,
                     11,
                     false,
@@ -3441,7 +3551,7 @@ unsafe fn paint(h: HWND) {
                     btn!(16, y, 336, 30, &fl.name, fl.enabled);
                 }
             }
-            rect(dc, 20, 484, 328, 1, BAR, 0);
+            let profile_top = profile_y(f.filters.len());
             for (i, (label, value)) in [
                 (tr("профиль", "profile"), &f.profile),
                 (tr("коллекция сцен", "scene collection"), &f.collection),
@@ -3449,7 +3559,7 @@ unsafe fn paint(h: HWND) {
             .iter()
             .enumerate()
             {
-                let cy = 520 + i as i32 * 44;
+                let cy = profile_top + i as i32 * 44;
                 t(20, cy, 156, label, FG);
                 btn!(
                     176,
@@ -3466,7 +3576,7 @@ unsafe fn paint(h: HWND) {
             }
             t(
                 20,
-                606,
+                profile_top + 92,
                 328,
                 tr(
                     "нажми на название, чтобы выбрать следующее",
@@ -3526,7 +3636,16 @@ unsafe fn paint(h: HWND) {
                 false,
             );
             if f.items.is_empty() {
-                text(dc, 20, 360, 328, "—", GREY, 12, false);
+                text(
+                    dc,
+                    20,
+                    360,
+                    328,
+                    tr("нет источников", "no sources"),
+                    GREY,
+                    12,
+                    false,
+                );
             }
             for (i, it) in f.items.iter().take(6).enumerate() {
                 let col = i as i32 % 2;
@@ -3582,12 +3701,19 @@ unsafe fn paint(h: HWND) {
                 } else {
                     let v = hk_get(i);
                     if v.is_empty() {
-                        "—".to_string()
+                        tr("+ назначить", "+ assign").to_string()
                     } else {
                         pretty_chord(&v)
                     }
                 };
-                btn!(176, cy - 14, 172, 28, &s, BIND_TARGET == i);
+                if BIND_TARGET != i
+                    && hk_get(i).is_empty()
+                    && !hit(lx, ly, 176, cy - 14, 348, cy + 14)
+                {
+                    text(dc, 176, cy, 172, &s, GREY, 13, true);
+                } else {
+                    btn!(176, cy - 14, 172, 28, &s, BIND_TARGET == i);
+                }
             }
             text(
                 dc,
@@ -3615,54 +3741,6 @@ unsafe fn paint(h: HWND) {
                 11,
                 false,
             );
-        } else {
-            let lines = CHAT.lock().unwrap().clone();
-            if lines.is_empty() {
-                let (v, k) = {
-                    let c = CHAT_CFG.lock().unwrap();
-                    (c.twitch.clone(), c.yt_video.clone())
-                };
-                text(
-                    dc,
-                    20,
-                    300,
-                    328,
-                    if v.is_empty() && k.is_empty() {
-                        tr("чат выключен", "chat is off")
-                    } else {
-                        tr("пока тихо", "nothing yet")
-                    },
-                    GREY,
-                    13,
-                    true,
-                );
-                text(
-                    dc,
-                    20,
-                    326,
-                    328,
-                    "twitch_channel / youtube_video + youtube_api_key",
-                    GREY,
-                    10,
-                    true,
-                );
-                text(
-                    dc,
-                    20,
-                    342,
-                    328,
-                    tr("в settings.json", "in settings.json"),
-                    GREY,
-                    10,
-                    true,
-                );
-            } else {
-                let show = lines.len().min(17);
-                let start = lines.len() - show;
-                for (i, line) in lines[start..].iter().enumerate() {
-                    chat_line(dc, 20, 114 + i as i32 * 29, 328, line);
-                }
-            }
         }
         draw_toast(dc, 630);
     } else {
@@ -3714,7 +3792,9 @@ unsafe fn paint(h: HWND) {
                 tr("не готов: громкость 0", "not ready: mic volume 0").into()
             }
         };
-        text(dc, 116, 20, 164, &status, status_col, 12, false);
+        let status_y = if f.live || f.rec { 20 } else { 28 };
+        rect(dc, 104, status_y - 3, 6, 6, status_col, 6);
+        text(dc, 118, status_y, 162, &status, status_col, 12, false);
         if connected && (f.live || f.rec) {
             let (line, col) = if f.live {
                 let mut s = format!(
@@ -3748,7 +3828,7 @@ unsafe fn paint(h: HWND) {
             };
             text(dc, 116, 40, 164, &line, col, 10, false);
         }
-        rect(dc, 16, 56, 336, 189, 0, 24);
+        rect(dc, 16, 56, 336, 189, 0x100e0d, 16);
         if !f.img.is_empty() {
             let mut info: BITMAPINFO = std::mem::zeroed();
             info.bmiHeader.biSize = 40;
@@ -3756,7 +3836,7 @@ unsafe fn paint(h: HWND) {
             info.bmiHeader.biHeight = -189;
             info.bmiHeader.biPlanes = 1;
             info.bmiHeader.biBitCount = 32;
-            let clip = CreateRoundRectRgn(32, 112, 705, 491, 48, 48);
+            let clip = CreateRoundRectRgn(32, 112, 705, 491, 32, 32);
             SelectClipRgn(dc, clip);
             StretchDIBits(
                 dc,
@@ -3788,10 +3868,11 @@ unsafe fn paint(h: HWND) {
                 hover,
             );
         } else {
+            text(dc, 16, 136, 336, "\u{e7f4}", GREY, 24, true);
             text(
                 dc,
                 16,
-                150,
+                166,
                 336,
                 tr("нет превью", "no preview"),
                 GREY,
@@ -3813,9 +3894,26 @@ unsafe fn paint(h: HWND) {
         } else {
             tr("запись", "record")
         };
-        btn!(16, 252, 106, 34, stream_label, f.live);
-        btn!(130, 252, 106, 34, rec_label, f.rec);
-        btn!(244, 252, 106, 34, tr("клип", "clip"), f.replay);
+        for (i, (glyph, label, on)) in [
+            ("\u{e704}", stream_label, f.live),
+            ("\u{e7c8}", rec_label, f.rec),
+            ("\u{e8c6}", tr("клип", "clip"), f.replay),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = 16 + i as i32 * 114;
+            action_button(
+                dc,
+                x,
+                252,
+                106,
+                glyph,
+                label,
+                on,
+                hit(lx, ly, x, 252, x + 106, 286),
+            );
+        }
         if let Some((w, t0)) = hold {
             let p = (t0.elapsed().as_millis() as f32 / 800.).clamp(0., 1.);
             let bx = if w == 1 { 16 } else { 130 };
@@ -3831,7 +3929,18 @@ unsafe fn paint(h: HWND) {
         let idx = INDEX.min(scenes.len().saturating_sub(2));
         for i in 0..2 {
             if let Some(n) = scenes.get(idx + i) {
-                btn!(16 + i as i32 * 172, 292, 164, 34, n, n == &f.cur);
+                let x = 16 + i as i32 * 172;
+                let selected = n == &f.cur;
+                action_button(
+                    dc,
+                    x,
+                    292,
+                    164,
+                    if selected { "\u{e73e}" } else { "\u{e7f4}" },
+                    n,
+                    selected,
+                    hit(lx, ly, x, 292, x + 164, 326),
+                );
             }
         }
         for r in 0..4 {
@@ -3884,6 +3993,15 @@ unsafe fn paint(h: HWND) {
         }
         let ay = app_vol_y();
         let sy = app_slider_y();
+        rect(
+            dc,
+            16,
+            ay - 20,
+            336,
+            if VOL.is_empty() { 40 } else { 58 },
+            blend(BG, BAR, 0.48),
+            20,
+        );
         icon(20, ay, "", GREY);
         let v = VOL
             .first()
@@ -3905,6 +4023,7 @@ unsafe fn paint(h: HWND) {
             slide(dc, sy, 328, k);
         }
         let hint = pretty_chord(&hk_get(0));
+        rect(dc, 20, 633, 328, 1, BAR, 0);
         text(
             dc,
             0,
@@ -3945,8 +4064,8 @@ unsafe fn click(h: HWND, mx: i32, my: i32, drag: bool) {
             return;
         }
         if !drag {
-            for i in 0..5 {
-                if hit(x, y, tab_x(i), 56, tab_x(i) + 64, 90) {
+            for i in 0..4 {
+                if hit(x, y, tab_x(i), 49, tab_x(i) + 81, 95) {
                     SET_PAGE = i;
                     BIND_TARGET = -1;
                     InvalidateRect(SET, null(), 0);
@@ -4033,29 +4152,39 @@ unsafe fn click(h: HWND, mx: i32, my: i32, drag: bool) {
                         toast("убрано из автозапуска", "removed from startup");
                     }
                     save_cfg();
-                } else if hit(x, y, 176, 604, 348, 636) {
-                    quit_app();
-                    return;
                 }
             }
             1 => {
                 if drag {
                     return;
                 }
-                if hit(x, y, 176, 505, 348, 535) {
+                let top = profile_y(frame().map_or(0, |f| f.filters.len()));
+                if hit(x, y, 176, top - 15, 348, top + 15) {
                     cycle_obs_profile();
                     InvalidateRect(SET, null(), 0);
-                } else if hit(x, y, 176, 549, 348, 579) {
+                } else if hit(x, y, 176, top + 29, 348, top + 59) {
                     cycle_obs_collection();
                     InvalidateRect(SET, null(), 0);
                 }
                 for i in 0..3 {
-                    if preset_hit(x, y, i, 144, 244) {
+                    if preset_hit(
+                        x,
+                        y,
+                        i,
+                        144,
+                        if PRESETS[i as usize].inputs.is_empty() {
+                            348
+                        } else {
+                            244
+                        },
+                    ) {
                         save_preset(i as usize);
                         return;
                     }
                     if preset_hit(x, y, i, 248, 348) {
-                        apply_preset_slot(i as usize);
+                        if !PRESETS[i as usize].inputs.is_empty() {
+                            apply_preset_slot(i as usize);
+                        }
                         return;
                     }
                 }
@@ -4378,6 +4507,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
         tray_refresh();
         return 0;
     }
+    if let Some(result) = layout::handle(h, m, w, l) {
+        return result;
+    }
     match m {
         WM_ERASEBKGND if h != DIM => return 1,
         WM_APP => toggle(),
@@ -4428,12 +4560,23 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             let v = FROM + ((if on { 1. } else { 0. }) - FROM) * k;
             OPACITY = v;
             SetLayeredWindowAttributes(DIM, 0, (v * DARK as f32 * 2.55) as u8, LWA_ALPHA);
-            SetLayeredWindowAttributes(PANEL, 0, (v * 255.) as u8, LWA_ALPHA);
+            SetLayeredWindowAttributes(
+                PANEL,
+                0,
+                if layout::menu_pinned() {
+                    255
+                } else {
+                    (v * 255.) as u8
+                },
+                LWA_ALPHA,
+            );
             if a >= 1. {
                 START = None;
                 KillTimer(PANEL, 1);
                 if !on {
-                    ShowWindow(PANEL, SW_HIDE);
+                    if !layout::menu_pinned() {
+                        ShowWindow(PANEL, SW_HIDE);
+                    }
                     ShowWindow(DIM, SW_HIDE);
                     ShowWindow(SET, SW_HIDE);
                     KillTimer(PANEL, 2);
@@ -4444,11 +4587,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             KillTimer(PANEL, 3);
             save_cfg();
         }
+        WM_TIMER if w == 4 => {
+            layout::tick();
+            if layout::menu_pinned() {
+                InvalidateRect(PANEL, null(), 0);
+            }
+        }
         WM_TIMER if w == 2 => {
+            layout::tick();
+            if !OPEN.load(Relaxed) && layout::menu_pinned() {
+                InvalidateRect(PANEL, null(), 0);
+            }
             if OPEN.load(Relaxed) {
                 on_ui_tick();
                 InvalidateRect(PANEL, null(), 0);
-                if IsWindowVisible(SET) != 0 {
+                if IsWindowVisible(SET) != 0 && layout::refresh_settings(SET) {
                     InvalidateRect(SET, null(), 0);
                 }
             }
@@ -4550,6 +4703,7 @@ fn main() {
         DIM = win(0, 0, 100, 100, true);
         PANEL = win(100, 100, BW, BH, true);
         SET = win(0, 0, BW, BH, false);
+        layout::init(win);
         apply_capture();
         layout_windows();
         let (tx, rx) = sync_channel::<Cmd>(64);

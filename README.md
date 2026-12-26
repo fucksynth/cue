@@ -1,23 +1,67 @@
 # cue.
 
-[скачать cue.exe](https://github.com/fucksynth/cue/releases/latest/download/cue.exe) · [english](README.en.md)
+<img src="docs/icon.png" width="96" align="right" alt="cue. icon">
 
-управляй OBS поверх игры. нажми **Alt + Caps Lock**, чтобы открыть или спрятать панель. в ней видны превью, сцены, микшер и состояние эфира.
+[ english | [русский](README-RU.md) ]
 
-## запуск
+[obs](https://obsproject.com/) over your game. press **Alt + Caps Lock**, switch scenes or mute
+your mic, then press it again. pin the mixer if you want to keep an eye on the levels.
 
-1. установи OBS Studio на Windows x64. в OBS открой «сервис» → «настройки сервера WebSocket». включи сервер и оставь авторизацию по паролю.
-2. сохрани cue.exe в отдельной папке с правами записи и запусти. если OBS установлен в стандартной папке, cue. попробует открыть его сам.
-3. нажми на значок микрофона, чтобы выключить или вернуть звук. кнопки сцен сразу меняют программу. для остановки эфира или записи удерживай кнопку 0,8 с. короткое нажатие во время записи переключает паузу.
+![the panel with sample scenes and audio sources](docs/screen-en.png)
 
-## настройки
+| | |
+| --- | --- |
+| ![how the panel looks](docs/view-en.png) | ![audio presets and mic filters](docs/obs-en.png) |
+| ![what happens when you go live](docs/stream-en.png) | ![your own hotkeys](docs/keys-en.png) |
 
-открой шестерёнку → «вид», чтобы выбрать экран, цвет, масштаб и язык. профили и пресеты находятся во вкладке OBS. в «клавишах» нажми на сочетание, чтобы изменить его, или кликни правой кнопкой для сброса.
+## how to get it
 
-cue. читает параметры локального WebSocket из конфигурации OBS. свои настройки хранит в settings.json рядом с приложением. не публикуй этот файл, в нём может быть ключ YouTube. в эксклюзивном полноэкранном режиме оверлей может быть не виден.
+grab [cue.exe](https://github.com/fucksynth/cue/releases/latest/download/cue.exe) from
+[releases](https://github.com/fucksynth/cue/releases). put it in a folder you can write to
+and run it. you need 64-bit windows and obs studio.
 
-## обновления
+in obs open tools → websocket server settings. turn the server on and leave authentication on.
+if the panel disappears over a fullscreen game, try borderless mode.
 
-оставь имя cue.exe. проверка GitHub Releases идёт через 15 секунд после запуска и затем каждые 6 часов. перед заменой cue. проверяет версию и подпись ECDSA P-256. новая версия откроется при следующем запуске. предыдущая остаётся рядом с расширением .previous. для отката закрой приложение и верни предыдущей копии имя cue.exe. отключить проверку можно в «вид» → «автообновления».
+## what it does
 
-[сборка и выпуск](BUILD.md)
+### the windows
+
+open **layout → edit**. show chat or the mixer and drag each window by its title.
+click **pin** to keep it on screen when you hide the panel. for the main window pick
+**pin menu**. click **done** when everything's in place.
+
+### scenes and sound
+
+click a scene and it goes straight to the program output. click a speaker or the mic to mute it,
+click again to bring it back. the slider sets the volume. the bars on the right show the level.
+
+open the gear → **OBS** to save a mix in one of three slots. under **live** you can have
+cue. bring it back when you switch scenes.
+
+### recording and hotkeys
+
+while recording, click **record** to pause or resume. hold the button for 0.8 seconds to stop.
+hold **stream** the same way to end a stream.
+
+open **keys**, click a shortcut and press the new keys. right-click to clear it.
+push-to-talk and push-to-mute work while you hold the key.
+
+### updates
+
+keep the name `cue.exe`. cue. checks github after 15 seconds and every six hours after that.
+it verifies the version and signature before replacing the file. restart to use the new version.
+you can turn this off under **looks → automatic updates**.
+
+to go back, quit cue. from the tray, move the current exe aside and rename the
+`.previous` copy to `cue.exe`.
+
+## password and data
+
+cue. reads the local websocket port and password from the obs config. its own settings live
+in `settings.json` next to the exe. quit cue. before editing it. set `twitch_channel` for twitch
+or `youtube_video` and `youtube_api_key` for youtube. keep the file private, the key is in plain text.
+
+## build it yourself
+
+[build and sign cue.](BUILD.md)

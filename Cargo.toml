@@ -1,6 +1,6 @@
 [package]
 name="cue"
-version="0.2.0"
+version="0.3.0"
 edition="2021"
 [dependencies]
 ring="0.17.14"
