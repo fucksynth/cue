@@ -130,6 +130,7 @@ labels! {
     InvalidLogin => ("проверь логин канала", "check the channel login"),
     Dismiss => ("отмена", "cancel"),
     Unlink => ("отключить twitch", "disconnect twitch"),
+    ConnectedChat => ("чат подключён", "chat connected"),
     Joining => ("подключаюсь…", "connecting…"),
     Retrying => ("нет связи · пробую снова", "offline · retrying"),
     Host => ("автор", "host"),

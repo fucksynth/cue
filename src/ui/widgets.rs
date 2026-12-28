@@ -80,7 +80,12 @@ fn chat(c: &mut Canvas) {
             TwitchStatus::Retry if !name.is_empty() => Key::Retrying,
             _ => Key::NoMessagesYet,
         };
-        c.center(14, 202, 308, label.text(), FG, 16);
+        if status == TwitchStatus::Joined && !name.is_empty() {
+            c.center(14, 193, 308, Key::ConnectedChat.text(), FG, 16);
+            c.center(14, 214, 308, label.text(), GREY, 13);
+        } else {
+            c.center(14, 202, 308, label.text(), FG, 16);
+        }
         c.button(
             Area(78, 230, 180, 36),
             Key::ChannelName.text(),

@@ -35,6 +35,7 @@ under **looks**, choose a scale from 80% to 130%. set **fade** to zero to skip t
 ### twitch chat
 
 turn on **chat**, click the login field and enter a channel name or link. press **Enter**.
+a green dot and **chat connected** mean you’re in, even before the first message.
 click the pencil to change channels or disconnect. you can read public chat without signing in.
 
 ![enter a twitch login](docs/chat-en.png)

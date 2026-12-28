@@ -56,36 +56,73 @@ pub(crate) fn set_channel(name: String) {
 fn current(name: &str) -> bool {
     layout::chat_active() && CHAT_CFG.lock().unwrap().twitch == name
 }
-fn handle_irc(raw: &str, name: &str) -> bool {
+// Parse only the command and its middle parameters. Twitch can echo
+// rejected requests (including "JOIN #...") in the trailing text of CAP NAK.
+#[derive(Debug, PartialEq)]
+enum Reply<'a> {
+    Welcome,
+    Ping(&'a str),
+    Rejected,
+    Channel {
+        command: &'a str,
+        tags: &'a str,
+        text: &'a str,
+    },
+    Other,
+}
+fn parse_reply<'a>(raw: &'a str, name: &str, nick: &str) -> Reply<'a> {
     let (tags, body) = raw
         .strip_prefix('@')
-        .and_then(|r| r.split_once(' '))
+        .and_then(|s| s.split_once(' '))
         .unwrap_or(("", raw));
-    let tail = if body.starts_with(':') {
-        body.split_once(' ').map_or("", |p| p.1)
+    let (prefix, tail) = body
+        .strip_prefix(':')
+        .and_then(|s| s.split_once(' '))
+        .unwrap_or(("", body));
+    let (head, text) = tail.split_once(" :").unwrap_or((tail, ""));
+    let mut words = head.split_ascii_whitespace();
+    let cmd = words.next().unwrap_or("");
+    let first = words.next().unwrap_or("");
+    match cmd {
+        "PING" => return Reply::Ping(if text.is_empty() { first } else { text }),
+        "001" if first == nick => return Reply::Welcome,
+        "CAP" if words.next() == Some("NAK") => return Reply::Rejected,
+        "RECONNECT" | "ERROR" | "464" | "432" | "433" => return Reply::Rejected,
+        "NOTICE" if first == "*" => return Reply::Rejected,
+        "JOIN" if prefix.split('!').next() != Some(nick) => return Reply::Other,
+        _ => {}
+    }
+    let target = if cmd == "366" && first == nick {
+        words.next().unwrap_or("")
     } else {
-        body
+        first
     };
-    let mut args = tail.split_whitespace();
-    let command = args.next().unwrap_or("");
-    if command == "RECONNECT" {
-        return false;
+    if target.strip_prefix('#') != Some(name) {
+        return Reply::Other;
     }
-    if !args
-        .next()
-        .is_some_and(|v| v.strip_prefix('#') == Some(name))
-    {
-        return true;
+    Reply::Channel {
+        command: cmd,
+        tags,
+        text,
     }
+}
+fn confirms_join(command: &str) -> bool {
+    matches!(
+        command,
+        "ROOMSTATE" | "JOIN" | "366" | "USERSTATE" | "PRIVMSG"
+    )
+}
+fn handle_irc(raw: &str, name: &str, command: &str, tags: &str, text: &str) -> bool {
     let cfg = CHAT_CFG.lock().unwrap();
     if cfg.twitch != name || !layout::chat_active() {
         return false;
     }
+    if confirms_join(command) {
+        *STATUS.lock().unwrap() = TwitchStatus::Joined;
+    }
     match command {
-        "ROOMSTATE" | "JOIN" | "USERSTATE" => *STATUS.lock().unwrap() = TwitchStatus::Joined,
         "PRIVMSG" => {
             if let Some(m) = parse_twitch_privmsg(raw) {
-                *STATUS.lock().unwrap() = TwitchStatus::Joined;
                 chat_push(m)
             }
         }
@@ -95,7 +132,7 @@ fn handle_irc(raw: &str, name: &str) -> bool {
             }
         }
         "CLEARCHAT" => {
-            let user = tail.split_once(" :").map_or("", |(_, u)| u.trim());
+            let user = text.trim();
             CHAT.lock().unwrap().retain(|l| {
                 l.src != "tw" || (!user.is_empty() && !l.login.eq_ignore_ascii_case(user))
             });
@@ -121,7 +158,7 @@ impl Drop for Session {
 fn run(
     name: &str,
     active: impl Fn() -> bool,
-    mut handle: impl FnMut(&str) -> bool,
+    mut handle: impl FnMut(&str, &str, &str, &str) -> bool,
 ) -> windows::core::Result<()> {
     let socket = Session(MessageWebSocket::new()?);
     let ws = &socket.0;
@@ -160,28 +197,43 @@ fn run(
     }
     finish!(ws.ConnectAsync(&Uri::CreateUri(&"wss://irc-ws.chat.twitch.tv:443/".into())?)?);
     let writer = DataWriter::CreateDataWriter(&ws.OutputStream()?)?;
-    let hello = format!(
-        "CAP REQ :twitch.tv/tags twitch.tv/commands\r\nNICK justinfan{}\r\nJOIN #{}\r\n",
-        100000 + std::process::id() % 80000,
-        name
-    );
-    writer.WriteBytes(hello.as_bytes())?;
-    finish!(writer.StoreAsync()?);
+    // Every StoreAsync sends one WebSocket text frame. Twitch treats the
+    // entire CAP frame as a capability list, even across CRLF boundaries.
+    macro_rules! send {
+        ($line:expr) => {{
+            writer.WriteBytes($line.as_bytes())?;
+            finish!(writer.StoreAsync()?);
+        }};
+    }
+    let nick = format!("justinfan{}", 100000 + std::process::id() % 80000);
+    send!("CAP REQ :twitch.tv/tags twitch.tv/commands");
+    send!(format!("NICK {nick}"));
+    let mut requested = false;
     let mut last = Instant::now();
     let mut joined = false;
     while active() && last.elapsed() < Duration::from_secs(if joined { 390 } else { 14 }) {
         match rx.recv_timeout(Duration::from_millis(110)) {
             Ok(Some(packet)) => {
                 for line in packet.lines() {
-                    if let Some(data) = line.strip_prefix("PING ") {
-                        writer.WriteBytes(format!("PONG {data}\r\n").as_bytes())?;
-                        finish!(writer.StoreAsync()?);
-                    } else if !handle(line) {
-                        return Ok(());
+                    match parse_reply(line, name, &nick) {
+                        Reply::Welcome if !requested => {
+                            send!(format!("JOIN #{name}"));
+                            requested = true;
+                        }
+                        Reply::Ping(data) => send!(format!("PONG :{data}")),
+                        Reply::Rejected => return Ok(()),
+                        Reply::Channel {
+                            command,
+                            tags,
+                            text,
+                        } if requested => {
+                            joined |= confirms_join(command);
+                            if !handle(line, command, tags, text) {
+                                return Ok(());
+                            }
+                        }
+                        _ => {}
                     }
-                    joined |= line.contains(" ROOMSTATE #")
-                        || line.contains(" JOIN #")
-                        || line.contains(" PRIVMSG #");
                 }
                 if joined {
                     last = Instant::now()
@@ -203,7 +255,11 @@ pub(crate) fn worker_twitch() {
         }
         *STATUS.lock().unwrap() = TwitchStatus::Connecting;
         if initialized {
-            let _ = run(&name, || current(&name), |msg| handle_irc(msg, &name));
+            let _ = run(
+                &name,
+                || current(&name),
+                |msg, command, tags, text| handle_irc(msg, &name, command, tags, text),
+            );
         }
         if current(&name) {
             *STATUS.lock().unwrap() = TwitchStatus::Retry;
@@ -244,20 +300,62 @@ mod tests {
         }
     }
     #[test]
+    fn no_false_join_from_echo_or_wrong_channel() {
+        let parse = |line| parse_reply(line, "cue", "justinfan123");
+        assert_eq!(
+            parse(":tmi.twitch.tv CAP * NAK :NICK justinfan123 JOIN #cue"),
+            Reply::Rejected
+        );
+        assert_eq!(
+            parse(":tmi.twitch.tv CAP * ACK :twitch.tv/tags twitch.tv/commands"),
+            Reply::Other
+        );
+        assert_eq!(
+            parse(":tmi.twitch.tv 001 justinfan123 :Welcome, GLHF!"),
+            Reply::Welcome
+        );
+        assert_eq!(parse(":tmi.twitch.tv 001 someone :hi"), Reply::Other);
+        assert_eq!(parse(":other!other@irc JOIN #cue"), Reply::Other);
+        assert_eq!(parse(":tmi.twitch.tv ROOMSTATE #other"), Reply::Other);
+        assert_eq!(parse("PING :tmi.twitch.tv"), Reply::Ping("tmi.twitch.tv"));
+        assert!(!confirms_join("NOTICE"));
+    }
+    #[test]
+    fn quiet_channel_confirms_before_first_message() {
+        for line in [
+            ":justinfan123!user@host JOIN #cue",
+            ":host 366 justinfan123 #cue :End of /NAMES list",
+            "@room-id=1 :tmi.twitch.tv ROOMSTATE #cue",
+        ] {
+            let Reply::Channel { command, .. } = parse_reply(line, "cue", "justinfan123") else {
+                panic!("{line}")
+            };
+            assert!(confirms_join(command));
+        }
+    }
+    #[test]
     #[ignore = "live public chat, read only"]
     fn twitch_public_join() {
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.unwrap();
-        let mut joined = false;
+        let name = std::env::var("CUE_TEST_CHANNEL")
+            .ok()
+            .map(|n| twitch_login(&n).unwrap())
+            .unwrap_or_else(|| "twitch".into());
+        let mut ready = false;
         let start = Instant::now();
         run(
-            "twitch",
-            || start.elapsed() < Duration::from_secs(12),
-            |line| {
-                joined = line.contains(" ROOMSTATE #twitch") || line.contains(" JOIN #twitch");
-                !joined
+            &name,
+            || start.elapsed() < Duration::from_secs(18),
+            |_, cmd, tags, _| {
+                ready = cmd == "ROOMSTATE"
+                    && confirms_join(cmd)
+                    && tag_val(tags, "room-id")
+                        .is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0));
+                !ready
             },
         )
         .unwrap();
-        assert!(joined, "no JOIN or ROOMSTATE");
+        assert!(ready, "no confirmed ROOMSTATE for #{name}");
+        eprintln!("#{name} ROOMSTATE after {} ms", start.elapsed().as_millis());
     }
 }
