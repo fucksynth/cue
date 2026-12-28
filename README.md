@@ -13,6 +13,7 @@ your mic, then press it again. pin the mixer if you want to keep an eye on the l
 | --- | --- |
 | ![how the panel looks](docs/view-en.png) | ![audio presets and mic filters](docs/obs-en.png) |
 | ![what happens when you go live](docs/stream-en.png) | ![your own hotkeys](docs/keys-en.png) |
+| ![layout](docs/editor-en.png) | ![mixer](docs/mixer-en.png) |
 
 ## how to get it
 
@@ -27,13 +28,20 @@ if the panel disappears over a fullscreen game, try borderless mode.
 
 ### the windows
 
-open **layout → edit**. show chat or the mixer and drag each window by its title.
-click **pin** to keep it on screen when you hide the panel. for the main window pick
-**pin menu**. click **done** when everything's in place.
+click the grid next to the gear. turn on chat or the mixer and drag each window by its title.
+click **pin** to keep a window visible when you hide the panel. click **done** to finish.
+under **looks**, choose a scale from 80% to 130%. set **fade** to zero to skip transitions.
+
+### twitch chat
+
+turn on **chat**, click the login field and enter a channel name or link. press **Enter**.
+click the pencil to change channels or disconnect. you can read public chat without signing in.
+
+![enter a twitch login](docs/chat-en.png)
 
 ### scenes and sound
 
-click a scene and it goes straight to the program output. click a speaker or the mic to mute it,
+right-click to pin a scene. left-click to show it on stream. click a speaker or the mic to mute it,
 click again to bring it back. the slider sets the volume. the bars on the right show the level.
 
 open the gear → **OBS** to save a mix in one of three slots. under **live** you can have
@@ -41,8 +49,8 @@ cue. bring it back when you switch scenes.
 
 ### recording and hotkeys
 
-while recording, click **record** to pause or resume. hold the button for 0.8 seconds to stop.
-hold **stream** the same way to end a stream.
+click the pause icon next to **stop** to pause a recording. click play to resume.
+hold **stop** or **end stream** for 0.8 seconds to finish.
 
 open **keys**, click a shortcut and press the new keys. right-click to clear it.
 push-to-talk and push-to-mute work while you hold the key.
@@ -59,8 +67,7 @@ to go back, quit cue. from the tray, move the current exe aside and rename the
 ## password and data
 
 cue. reads the local websocket port and password from the obs config. its own settings live
-in `settings.json` next to the exe. quit cue. before editing it. set `twitch_channel` for twitch
-or `youtube_video` and `youtube_api_key` for youtube. keep the file private, the key is in plain text.
+in `settings.json` and `layout.json` next to the exe. quit cue. before editing either file. in `settings.json`, set `youtube_video` and `youtube_api_key` for youtube. keep the file private, the key is in plain text.
 
 ## build it yourself
 
