@@ -404,3 +404,9 @@ mod tests {
 pub fn test_edit(v: bool) {
     EDIT.set(v)
 }
+
+#[cfg(test)]
+pub fn test_chat_visible(visible: bool) {
+    VISIBLE.store(visible as usize, Relaxed);
+    notify_workers();
+}

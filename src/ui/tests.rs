@@ -176,3 +176,28 @@ fn surfaces_and_targets() {
         }
     }
 }
+
+// Run separately from the fixture tests. No desktop window or OBS commands.
+#[test]
+#[ignore = "live Twitch worker, read only"]
+fn twitch_status_in_chat_view() {
+    let channel = env::var("CUE_TEST_CHANNEL").unwrap_or_else(|_| "twitch".into());
+    let name = twitch_login(&channel).unwrap();
+    CHAT_CFG.lock().unwrap().twitch = name.clone();
+    thread::spawn(worker_twitch);
+    layout::test_chat_visible(true);
+    let start = Instant::now();
+    while channel_info().1 != TwitchStatus::Joined && start.elapsed() < Duration::from_secs(14) {
+        thread::sleep(Duration::from_millis(75));
+    }
+    let status = channel_info();
+    layout::test_chat_visible(false);
+    assert_eq!(status, (name, TwitchStatus::Joined));
+    // Only render the empty connected view, never persist viewer messages.
+    CHAT.lock().unwrap().clear();
+    EN.set(true);
+    unsafe {
+        surface(View::Chat, "connected");
+    }
+    eprintln!("view connected after {} ms", start.elapsed().as_millis());
+}
